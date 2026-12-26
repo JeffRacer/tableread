@@ -3,6 +3,7 @@
 Listen to an English-language screenplay with a different voice for each character. **tableread** runs Kokoro on your CPU and plays the read in your browser. No dedicated GPU, account, or API key is required.
 
 ![The Last Stop sample open in tableread with scene navigation, audio cache and cast controls](docs/preview.png)
+*Sample screen with simulated cache progress. Actual speeds depend on your CPU and line length.*
 
 ## Quick start on Windows
 
@@ -21,13 +22,51 @@ Listen to an English-language screenplay with a different voice for each charact
 
 The included example, *Last Stop*, is an original two-scene script. The reader expects structured FDX elements. For PDF or plain text, export FDX from your screenwriting software first. Automated voices can misread names and stage directions.
 
+## Character descriptions
+
+Choose a voice, expand **+ Character description** under the role, and type a few positive keywords. Try **Heart** at 1× with *44, soft spoken*. The panel shows the recognized words and effective settings. Select **Preview** to audition one line, then **Apply** to use the direction in playback, background caching and future exports. Select **Clear** then **Apply** to restore the original settings.
+
+| Direction | Adjustment |
+| --- | --- |
+| soft spoken, quiet, gentle, hushed | 5% slower, −3 dB, warmer tone, 60 ms more after each line |
+| firm, assertive, loud, projecting | +2 dB and a brighter tone |
+| slow, measured, deliberate | 12% slower |
+| quick, brisk, fast, rapid | 12% faster |
+| warm, mellow, muted | Soften high frequencies |
+| bright, crisp | Emphasize high frequencies |
+| hesitant, thoughtful, long pauses | Add 300 ms after each line |
+
+Explicit pace, tone and pause choices override the corresponding defaults of soft spoken or firm. Rate multiplies the role’s speed. Use one choice per category. A single-line preview demonstrates the sound. To judge the spacing, play several lines.
+
+Descriptions use keyword matching. The model does not interpret arbitrary acting instructions, negation or exact ages. Other words remain silent casting notes. Descriptions are saved locally by role name across scripts in this browser. Only effective audio settings affect the cache. Changing a note or a trailing pause reuses existing speech.
+
+## Cache settings
+
+Open **Audio cache** after importing a script. Background workers share a single speech model. More workers can increase throughput, but can also increase CPU load and memory use.
+
+| Performance | Background workers | When to use it |
+| --- | --- | --- |
+| Auto (default) | 1, 2 or 4 | Tune on the first sufficiently long uncached queue |
+| Eco | 1 | Keep other apps responsive |
+| Balanced | 2 | Try a moderate amount of parallel work |
+| Performance | 4 | Try higher throughput on a well-cooled laptop or desktop |
+
+Auto considers two workers on systems with at least four logical CPUs and four workers on systems with at least eight. It times groups of four new clips per setting, weights the result by text length, and remembers the fastest setting until the server stops. A short queue starts with one or two workers if no measurement is available. Results are approximate because different lines take different amounts of time. Eco still allows one job to use multiple CPU threads.
+
+- **Entire script** starts at the selected scene or clicked line, continues to the end and wraps around to earlier uncached lines. Playback and export keep screenplay order.
+- **Current scene** limits background work to the scene in view. Playback can continue into the next scene. Full export still includes every selected line.
+- **Pause caching** lets active jobs finish. Playback, voice previews and exports can still request audio. Settings are remembered in this browser.
+- The percentage counts ready cues, including repeats and previously saved audio. Lines per minute measures newly completed background clips, counting duplicates once. Time remaining is an estimate for the current queue and updates after a clip finishes. Switching settings or jumping to a scene restarts the estimate.
+
+To compare performance on your own machine, use the same scene with a fresh data directory for each run. Previously generated audio is reused across modes and can make a second run appear much faster.
+
 ## Local data and privacy
 
 After initial setup, speech runs locally. The app listens on the loopback interface. Keep it local. GitHub hosts the source code, and the Python server is required for synthesis.
 
 Models, cached speech and exports live under `%USERPROFILE%\.tableread` on Windows or `~/.tableread` on Linux. Set `TABLEREAD_HOME` before launch to choose another location outside the repository. Cached audio can contain private dialogue. To reclaim space, stop the server and remove the `cache` subfolder. Keep any exports you want to retain.
 
-The browser remembers casting and pronunciation settings in local storage. Clear site data for the local address to forget these settings. Reopen your FDX after refreshing the page.
+The browser remembers cache preferences, casting and pronunciation settings in local storage. Clear site data for the local address to forget these settings. Reopen your FDX after refreshing the page.
 
 ## Manual setup
 

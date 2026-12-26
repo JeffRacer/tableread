@@ -50,10 +50,71 @@ const fmt = (s) =>
     .replace("single- story", "single-story")
     .replace("10 min", "ten minutes");
 const saved = JSON.parse(localStorage.getItem("tableread.v1") || "{}");
+// Convert supported phrases to bounded controls. Notes never enter spoken text.
+function direction(description = "") {
+  const text = description.toLowerCase().replace(/[-‐‑–—]/g, " ").replace(/\s+/g, " ");
+  const matched = [];
+  let rate = 1, db = 0, tone = 0, extra = 0;
+  const has = regex => {
+    const word = text.match(regex)?.[0];
+    if (word) matched.push(word);
+    return !!word;
+  };
+  if (has(/\b(soft spoken|softly spoken|soft|quiet|gentle|hushed)\b/)) {
+    rate = .95; db = -3; tone = -1; extra = 60;
+  } else if (has(/\b(assertive|firm|loud|projecting)\b/)) {
+    db = 2; tone = 1;
+  }
+  if (has(/\b(slow|slowly|deliberate|measured)\b/)) rate = .88;
+  else if (has(/\b(fast|quick|brisk|rapid)\b/)) rate = 1.12;
+  if (has(/\b(warm|mellow|muted)\b/)) tone = -1;
+  else if (has(/\b(bright|crisp)\b/)) tone = 1;
+  if (has(/\b(hesitant|thoughtful|long pauses)\b/)) extra = 300;
+  return { rate, db, tone, extra, matched };
+}
+
+function direct(row, d) {
+  if (!d.matched.length) return row;
+  return [row[0], row[1], Math.round(row[2] * d.rate * 1000) / 1000,
+    row[3] + d.extra, d.db, d.tone];
+}
+
+function Direction({ role, value, speed, save, preview }) {
+  const [draft, edit] = state(value);
+  const d = direction(draft);
+  const selected = direct(["", "", speed, 0], d);
+  return (
+    <details className="direction">
+      <summary>{value ? "Direction · " + value : "+ Character description"}</summary>
+      <textarea rows="2" maxLength={400} aria-label={role + " description"}
+        placeholder="44, soft spoken, thoughtful"
+        value={draft} onChange={e => edit(e.target.value)} />
+      <small>Try soft spoken, firm, slow, brisk, warm, bright or hesitant.
+        Age and other notes are for reference. Use positive keywords.</small>
+      <small className="result">{d.matched.length
+        ? d.matched.join(", ") + " → " + selected[2] + "× · " +
+          (d.db > 0 ? "+" : "") + d.db + " dB · " +
+          ["warm", "natural", "bright"][d.tone + 1] +
+          (d.extra ? " · +" + d.extra + " ms after line" : "")
+        : "Base voice only"}</small>
+      <div className="row">
+        <button onClick={() => preview(d)}>Preview</button>
+        <button disabled={!draft} onClick={() => edit("")}>Clear</button>
+        <button disabled={draft.trim() === value}
+          onClick={() => { edit(draft.trim()); save(draft.trim()); }}>Apply</button>
+      </div>
+      {draft.trim() !== value && <small>Apply to update playback and exports.</small>}
+    </details>
+  );
+}
+
 function App({ voices }) {
   const [script, setScript] = state([]),
     [title, name] = state(""),
     [pos, at] = state(0),
+    [anchor, prioritize] = state(0),
+    [mode, setMode] = state(saved.mode || "auto"),
+    [scope, setScope] = state(saved.scope || "all"),
     [cast, assign] = state(saved.cast || {}),
     [dict, words] = state(saved.dict || ""),
     [only, dialog] = state(false),
@@ -104,8 +165,8 @@ function App({ voices }) {
     start = scenes[scene],
     end = scenes[scene + 1] ?? script.length;
   effect(() => {
-    localStorage.setItem("tableread.v1", JSON.stringify({ cast, dict }));
-  }, [cast, dict]);
+    localStorage.setItem("tableread.v1", JSON.stringify({ cast, dict, mode, scope }));
+  }, [cast, dict, mode, scope]);
   effect(() => {
     const a = active.current,
       b = pane.current;
@@ -124,6 +185,7 @@ function App({ voices }) {
     return t;
   }
   const cues = memo(() => {
+    const profiles = new Map(roles.map(k => [k, direction(cast[k]?.description)]));
     let result = [];
     script.forEach(([k, t], i) => {
       let prior = result.at(-1);
@@ -137,12 +199,12 @@ function App({ voices }) {
       let who = k === "Scene" ? "Narrator" : k;
       result.push({
         i,
-        row: [
+        row: direct([
           pronunciation(fmt(t)),
           voice(who),
           speed(who),
           k === "Scene" ? 420 : k === "Narrator" ? 135 : gap,
-        ],
+        ], profiles.get(who)),
       });
     });
     return result;
@@ -150,6 +212,15 @@ function App({ voices }) {
   const [paused, setPaused] = state(false),
     [stats, update] = state(null),
     [retry, again] = state(0);
+  // Reorder only background work. Reading and export retain script order.
+  const scopeStart = scope === "scene" ? start : 0;
+  const scopeEnd = scope === "scene" ? end : script.length;
+  const queue = memo(() => {
+    const selected = cues.filter(c => c.i >= scopeStart && c.i < scopeEnd);
+    const pivot = selected.findIndex(c => c.i >= anchor);
+    if (pivot <= 0) return selected;
+    return selected.slice(pivot).concat(selected.slice(0, pivot));
+  }, [cues, scopeStart, scopeEnd, anchor]);
   const chain = ref(Promise.resolve());
   effect(() => {
     let stale = false,
@@ -179,7 +250,8 @@ function App({ voices }) {
           try {
             poll(
               await api("precache", {
-                rows: cues.map((c) => c.row),
+                rows: queue.map((c) => c.row),
+                mode,
                 paused: paused || busy,
               }),
             );
@@ -194,7 +266,7 @@ function App({ voices }) {
       stale = true;
       clearTimeout(timer);
     };
-  }, [cues, paused, busy, retry]);
+  }, [queue, mode, paused, busy, retry]);
   const complete =
     stats && !stats.error && stats.ready + stats.failed === stats.total;
   function stop() {
@@ -262,12 +334,19 @@ function App({ voices }) {
     next();
   }
   function move(n) {
+    prioritize(n);
     if (playing) listen(n);
     else at(n);
   }
   function change(k, v) {
     stop();
-    assign({ ...cast, [k]: { v: voice(k), s: speed(k), ...v } });
+    link("");
+    assign({ ...cast, [k]: { ...cast[k], v: voice(k), s: speed(k), ...v } });
+  }
+  function audition(k, profile) {
+    const text = script.find(x => x[0] === k && x[1].length > 22)?.[1] ||
+      script.find(x => x[0] === k)?.[1] || "The room is quiet.";
+    listen(0, { row: direct([pronunciation(fmt(text)), voice(k), speed(k), 0], profile) });
   }
   async function render(scope) {
     let selected = cues
@@ -307,6 +386,7 @@ function App({ voices }) {
       let s = await api("import", await f.arrayBuffer(), "xml");
       setPaused(false);
       setScript(s);
+      prioritize(0);
       name(f.name.replace(/\.fdx$/i, ""));
       at(0);
       link("");
@@ -418,7 +498,7 @@ function App({ voices }) {
                 (pos === start + j ? "now " : "") +
                 (k === "Scene" ? "heading" : k === "Narrator" ? "note" : "")
               }
-              onClick={() => listen(start + j)}
+              onClick={() => { prioritize(start + j); listen(start + j); }}
             >
               {!["Scene", "Narrator"].includes(k) && <b>{k}</b>}
               {t}
@@ -445,6 +525,22 @@ function App({ voices }) {
                   </button>
                 ) : null)}
             </div>
+            <div className="cache-controls">
+              <label>Performance
+                <select aria-label="Performance" value={mode} onChange={e => setMode(e.target.value)}>
+                  <option value="auto">Auto</option>
+                  <option value="eco">Eco · 1</option>
+                  <option value="balanced">Balanced · 2</option>
+                  <option value="performance">Performance · 4</option>
+                </select>
+              </label>
+              <label>Cache scope
+                <select aria-label="Cache scope" value={scope} onChange={e => {prioritize(pos); setScope(e.target.value);}}>
+                  <option value="all">Entire script</option>
+                  <option value="scene">Current scene</option>
+                </select>
+              </label>
+            </div>
             <small>
               {busy
                 ? "Export has priority"
@@ -469,6 +565,18 @@ function App({ voices }) {
                             ? " · " + stats.failed + " failed"
                             : ""))}
             </small>
+            {stats?.total > 0 && !busy && (
+              <small>
+                {Math.floor(100 * stats.ready / stats.total)}%
+                {" · "}{stats.workers} worker{stats.workers === 1 ? "" : "s"}
+                {!complete && !paused && stats.tuning && " · Tuning"}
+                {!paused && stats.lpm > 0 && " · " + stats.lpm + " lines/min"}
+                {!complete && !paused && (
+                  stats.eta ? " · ~" + (stats.eta < 60 ? stats.eta + "s" :
+                    Math.ceil(stats.eta / 60) + " min") + " left" : " · Estimating…"
+                )}
+              </small>
+            )}
             <progress
               aria-label="Audio cached"
               value={stats?.ready || 0}
@@ -558,29 +666,14 @@ function App({ voices }) {
                 </select>
                 <button
                   aria-label={"Test " + k}
-                  onClick={() =>
-                    listen(
-                      0,
-                      cues.find(
-                        (c) => script[c.i][0] === k && c.row[0].length > 22,
-                      ) || {
-                        row: [
-                          pronunciation(
-                            fmt(
-                              script.find((x) => x[0] === k)?.[1] ||
-                                "The room is quiet.",
-                            ),
-                          ),
-                          voice(k),
-                          speed(k),
-                          0,
-                        ],
-                      },
-                    )
-                  }
+                  onClick={() => audition(k, direction(cast[k]?.description))}
                 >
                   ▷
                 </button>
+                <Direction key={JSON.stringify([title, k, cast[k]?.description])}
+                  role={k} value={cast[k]?.description || ""} speed={speed(k)}
+                  preview={profile => audition(k, profile)}
+                  save={description => change(k, {description})} />
               </div>
             ))}
           </fieldset>

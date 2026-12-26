@@ -178,6 +178,15 @@
       grid-column: 1/-1;
       font-weight: 500;
     }
+    .role .direction { grid-column: 1/-1; min-width: 0; }
+    .role .direction summary {
+      font-size: 13px; color: var(--mint); cursor: pointer; margin: 5px 0;
+      overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    }
+    .direction textarea { resize: vertical; font: inherit; font-size: 14px; }
+    .direction small { display: block; margin: 7px 0; line-height: 1.45; }
+    .direction .result { color: var(--mint); }
+    .direction button:disabled { opacity: .5; }
     .side label {
       display: block;
       margin: 10px 0;
@@ -252,6 +261,20 @@
     .pre small {
       display: block;
       margin-top: 7px;
+    }
+    .cache-controls {
+      display: grid;
+      grid-template-columns: 1.05fr 1fr;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .cache-controls label { min-width: 0; margin-bottom: 0; }
+    .cache-controls select {
+      display: block;
+      width: 100%;
+      font-size: 12px;
+      padding: 7px 3px;
+      margin-top: 5px;
     }
     .pre progress {
       accent-color: var(--mint);

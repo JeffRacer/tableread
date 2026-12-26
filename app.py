@@ -1,5 +1,6 @@
 import os, re, json, hashlib, wave, subprocess, threading, secrets, webbrowser, time, urllib.request, shutil, socket
 from pathlib import Path
+from weakref import WeakValueDictionary
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from defusedxml import ElementTree
@@ -58,7 +59,12 @@ def setup():
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 token = secrets.token_urlsafe(24)
-lock = threading.Lock()
+phoneme_lock = threading.Lock()
+# Same-line requests share a lock, including previews and stale queues.
+guards = WeakValueDictionary()
+guard_lock = threading.Lock()
+styles = {}
+
 port = 8765
 
 
@@ -135,11 +141,37 @@ def parse_fdx(data):
     return rows
 
 
+def color_controls(row):
+    if len(row) <= 4:
+        return 0, 0
+    if len(row) != 6 or row[4] not in (-3, 0, 2) or row[5] not in (-1, 0, 1):
+        raise HTTPException(400, "Invalid voice direction")
+    return int(row[4]), int(row[5])
+
+
 def key(row):
     text, voice, speed = row[:3]
     if voice not in voices or not 0.65 <= speed <= 1.5 or len(text) > 4000:
         raise HTTPException(400, "Invalid voice, speed or line length.")
-    return hashlib.sha256(json.dumps(row[:3], ensure_ascii=False).encode()).hexdigest()
+    db, tone = color_controls(row)
+    identity = row[:3] + (["color1", db, tone] if db or tone else [])
+    return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+
+
+def color_pcm(source, db, tone):
+    # Gentle treble cut or lift around a symmetrical smoothing filter.
+    samples = np.frombuffer(source, dtype="<i2").astype(np.float32)
+    if tone and len(samples) > 4:
+        smooth = np.convolve(np.pad(samples, 2, mode="edge"),
+                             [1/16, 4/16, 6/16, 4/16, 1/16], mode="valid")
+        samples += (0.7 if tone < 0 else -0.35) * (smooth - samples)
+    samples *= 10 ** (db / 20)
+    if db > 0 or tone > 0:
+        # Soft knee for loud peaks.
+        over = np.abs(samples) > 26000
+        peaks = samples[over]
+        samples[over] = np.sign(peaks) * (26000 + 6700 * np.tanh((abs(peaks)-26000)/6700))
+    return np.clip(samples, -32768, 32767).astype("<i2").tobytes()
 
 
 def audiofile(row):
@@ -147,16 +179,27 @@ def audiofile(row):
     if dest.exists():
         return dest
     text, voice, speed = row[:3]
-    with lock:
+    with guard_lock:
+        guard = guards.setdefault(dest, threading.Lock())
+    with guard:
         if dest.exists():
             return dest
-        if re.search(r"\w", text):
-            a, sr = model.create(
-                text,
-                voice=voice,
-                speed=float(speed),
-                lang="en-gb" if voice.startswith("b") else "en-us",
-            )
+        db, tone = color_controls(row)
+        if db or tone:
+            # Reuse dry speech across different tones and volumes.
+            with wave.open(str(audiofile(row[:3])), "rb") as source:
+                pcm = color_pcm(source.readframes(source.getnframes()), db, tone)
+        elif re.search(r"\w", text):
+            # eSpeak uses shared native state. Protect phonemization and
+            # voice bank reads, then release before calling ONNX Runtime.
+            with phoneme_lock:
+                if voice not in styles:
+                    styles[voice] = model.get_voice_style(voice)
+                phones = model.tokenizer.phonemize(
+                    text, "en-gb" if voice.startswith("b") else "en-us"
+                )
+            a, sr = model.create(phones, voice=styles[voice], speed=float(speed),
+                                 is_phonemes=True)
             if not len(a) or sr != 24000:
                 raise RuntimeError("No speech returned")
             pcm = (np.clip(a, -1, 1) * 32000).astype("<i2").tobytes()
@@ -170,53 +213,86 @@ def audiofile(row):
     return dest
 
 
-# One CPU job at a time. Playback and preview requests bypass the queue.
+# One thread pool shared by all jobs. Only model inference runs in parallel.
+CPU = os.cpu_count() or 2
+LIMITS = {"eco": 1, "balanced": 2, "performance": 4}
+AUTO = [1] + ([2] if CPU >= 4 else []) + ([4] if CPU >= 8 else [])
+
+
 class Precache:
     def __init__(self):
         self.cv = threading.Condition()
         self.version = 0
         self.pending = {}
         self.waiters = 0
+        self.running = 0
         self.status = {}
-        self.worker = None
+        self.threads = []
+        self.best = None
 
-    def replace(self, rows, paused):
+    def replace(self, rows, paused, mode="auto"):
+        if mode not in (*LIMITS, "auto"):
+            raise HTTPException(400, "Invalid cache mode")
         items = {}
         for row in rows:
             code = key(row)
             if code not in items:
                 items[code] = [row, 0]
             items[code][1] += 1
-        missing = {
-            k: v for k, v in items.items() if not (CACHE / (k + ".wav")).is_file()
-        }
         with self.cv:
             self.version += 1
-            self.pending = missing
+            self.pending = {
+                k: v for k, v in items.items() if not (CACHE / (k + ".wav")).is_file()
+            }
             self.status = dict(
-                version=self.version,
-                total=len(rows),
-                ready=len(rows) - sum(v[1] for v in missing.values()),
-                failed=0,
-                paused=paused,
+                version=self.version, total=len(rows),
+                ready=len(rows) - sum(v[1] for v in self.pending.values()),
+                failed=0, paused=paused,
             )
-            if self.worker is None:
-                self.worker = threading.Thread(target=self.run, daemon=True)
-                self.worker.start()
+            self.started = time.monotonic()
+            self.done = self.active = 0
+            self.misses = len(self.pending)
+            # Short queues use a conservative default. Tune on longer reads.
+            self.trials = (AUTO.copy() if mode == "auto" and not self.best
+                           and len(AUTO) > 1 and self.misses >= 4 * len(AUTO) + 2 else [])
+            self.scores = {}
+            self.limit = (self.trials[0] if self.trials else
+                          LIMITS.get(mode, self.best or min(2, AUTO[-1])))
+            self.reset_trial()
+            while len(self.threads) < 4 and self.pending and not paused:
+                t = threading.Thread(target=self.run, daemon=True)
+                self.threads.append(t)
+                t.start()
             self.cv.notify_all()
-            return dict(self.status)
+            return self.snapshot()
+
+    def reset_trial(self):
+        self.trial_start = None
+        self.trial_weight = self.dispatched = 0
+
+    def snapshot(self):
+        elapsed = max(.001, time.monotonic() - self.started)
+        rate = self.done / elapsed if not self.status["paused"] else 0
+        remaining = len(self.pending) + self.active
+        return dict(self.status, workers=self.limit, tuning=bool(self.trials),
+                    lpm=round(rate * 60, 1),
+                    eta=max(1, round(remaining / rate)) if rate and remaining else None)
+
+    def runnable(self):
+        return (self.pending and not self.status["paused"] and not self.waiters
+                and self.running < self.limit and (not self.trials or self.dispatched < 4))
 
     def run(self):
         while True:
             with self.cv:
-                self.cv.wait_for(
-                    lambda: self.pending
-                    and not self.status["paused"]
-                    and not self.waiters
-                )
+                self.cv.wait_for(self.runnable)
                 version = self.version
-                code = next(iter(self.pending))
-                row, count = self.pending.pop(code)
+                row, count = self.pending.pop(next(iter(self.pending)))
+                self.running += 1
+                self.active += 1
+                if self.trial_start is None:
+                    self.trial_start = time.monotonic()
+                self.dispatched += 1
             field = "ready"
             try:
                 audiofile(row)
@@ -224,8 +300,26 @@ class Precache:
                 print("Precache error:", repr(exc))
                 field = "failed"
             with self.cv:
+                self.running -= 1
                 if version == self.version:
+                    self.active -= 1
                     self.status[field] += count
+                    if field == "ready":
+                        self.done += 1
+                        self.trial_weight += 20 + len(row[0])
+                    if self.trials and not self.active and self.dispatched == 4:
+                        # Compare approximate text throughput over complete groups.
+                        dt = max(.001, time.monotonic() - self.trial_start)
+                        self.scores[self.limit] = self.trial_weight / dt
+                        self.trials.pop(0)
+                        if self.trials:
+                            self.limit = self.trials[0]
+                        else:
+                            self.limit = max(self.scores, key=self.scores.get)
+                            if not self.status["failed"]:
+                                self.best = self.limit
+                        self.reset_trial()
+                self.cv.notify_all()
 
 
 pre = Precache()
@@ -233,13 +327,13 @@ pre = Precache()
 
 @app.post("/precache")
 def precache(body: dict):
-    return pre.replace(body["rows"], body["paused"])
+    return pre.replace(body["rows"], body["paused"], body.get("mode", "auto"))
 
 
 @app.post("/progress")
 def progress(body: dict):
     with pre.cv:
-        return dict(pre.status)
+        return pre.snapshot() if pre.status else {}
 
 
 @app.post("/clip")
@@ -328,4 +422,10 @@ if __name__ == "__main__":
     print("Open", url, "in your browser. Keep this window open. Ctrl+C to stop.")
     if not os.getenv("NO_BROWSER"):
         threading.Timer(1.4, lambda: webbrowser.open(url)).start()
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    try:
+        uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    finally:
+        # Let native inference finish before Python unloads the runtime.
+        with pre.cv:
+            pre.pending.clear()
+            pre.cv.wait_for(lambda: not pre.running)

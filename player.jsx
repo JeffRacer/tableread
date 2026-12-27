@@ -1,3 +1,5 @@
+import Analysis from "./analysis.jsx";
+import {deliver, beatMs} from "./delivery.mjs";
 import React, {
   useState as state,
   useEffect as effect,
@@ -12,6 +14,9 @@ const api = async (path, body, mode = "json") => {
       ? {}
       : {
           method: "POST",
+          ...(["progress", "precache", "clear-cache", "durations"].includes(path) && {
+            signal: AbortSignal.timeout(path === "progress" ? 12000 : 60000),
+          }),
           headers: {
             "X-Read": window.key,
             "Content-Type":
@@ -108,9 +113,49 @@ function Direction({ role, value, speed, save, preview }) {
   );
 }
 
-function App({ voices }) {
+function App({ voices, hardware }) {
+  const [device, setDevice] = state(hardware);
+  const [switching, setSwitching] = state(false);
+  const gpu = device.device === "gpu";
+  effect(() => {
+    if (!gpu || switching) return;
+    let live = true;
+    const timer = setInterval(async () => {
+      try {
+        const info = await api("device");
+        if (live && info.device !== "gpu") setDevice(info);
+      } catch { /* The cache panel also reports server outages. */ }
+    }, 2500);
+    return () => { live = false; clearInterval(timer); };
+  }, [gpu, switching]);
+
+  async function switchDevice(next) {
+    if (switching || busy || clearing) return;
+    const install = next === "gpu" && !device.gpuInstalled;
+    if (install && !window.confirm(
+      "Download the optional Windows DirectML runtime from PyPI into tableread’s .venv folder and test your GPU? Setup may take several minutes. Your script stays local."
+    )) return;
+    stop();
+    setSwitching(true);
+    try {
+      const info = await api("device", { device: next, install });
+      setDevice(info);
+      tell(info.device === "gpu" ? "GPU ready for new audio" : "Using CPU");
+    } catch (err) {
+      try { setDevice(await api("device")); }
+      catch { tell("Unable to reach the local server."); return; }
+      tell("Check the device selection. " + err.message);
+    } finally {
+      setSwitching(false);
+    }
+  }
   const [script, setScript] = state([]),
     [title, name] = state(""),
+    [analyzing, analyze] = state(false),
+    [review, setReview] = state({}),
+    [book, setBook] = state({}),
+    [saveError, setSaveError] = state(false),
+    [tab, selectTab] = state(0),
     [pos, at] = state(0),
     [anchor, prioritize] = state(0),
     [mode, setMode] = state(saved.mode || "auto"),
@@ -120,6 +165,7 @@ function App({ voices }) {
     [only, dialog] = state(false),
     [heads, head] = state(false),
     [gap, pause] = state(200),
+    [delivery, setDelivery] = state(saved.delivery || "natural"),
     [msg, tell] = state("Ready to read"),
     [playing, play] = state(false),
     [busy, work] = state(false),
@@ -165,8 +211,8 @@ function App({ voices }) {
     start = scenes[scene],
     end = scenes[scene + 1] ?? script.length;
   effect(() => {
-    localStorage.setItem("tableread.v1", JSON.stringify({ cast, dict, mode, scope }));
-  }, [cast, dict, mode, scope]);
+    localStorage.setItem("tableread.v1", JSON.stringify({ cast, dict, mode, scope, delivery }));
+  }, [cast, dict, mode, scope, delivery]);
   effect(() => {
     const a = active.current,
       b = pane.current;
@@ -176,7 +222,7 @@ function App({ voices }) {
         b.getBoundingClientRect().top +
         b.scrollTop -
         b.clientHeight * 0.28;
-  }, [pos, script]);
+  }, [pos, script, analyzing]);
   function pronunciation(t) {
     for (let l of dict.split("\n")) {
       let [a, b] = l.split("=").map((s) => s.trim());
@@ -184,10 +230,16 @@ function App({ voices }) {
     }
     return t;
   }
+  function readLine(k, t, note, profile) {
+    const who = k === "Scene" ? "Narrator" : k;
+    const row = direct([pronunciation(fmt(t)), voice(who), speed(who),
+      k === "Scene" ? 420 : k === "Narrator" ? 135 : gap], profile);
+    return deliver(row, t, note, delivery, k !== "Scene" && k !== "Narrator");
+  }
   const cues = memo(() => {
     const profiles = new Map(roles.map(k => [k, direction(cast[k]?.description)]));
     let result = [];
-    script.forEach(([k, t], i) => {
+    script.forEach(([k, t, note], i) => {
       let prior = result.at(-1);
       if (k === "Scene" && prior) prior.row[3] += 600;
       if (k === "Narrator" && /^(Beat\.|A pause\.|A long silence\.)$/.test(t)) {
@@ -197,20 +249,14 @@ function App({ voices }) {
       if ((k === "Scene" && (!heads || only)) || (k === "Narrator" && only))
         return;
       let who = k === "Scene" ? "Narrator" : k;
-      result.push({
-        i,
-        row: direct([
-          pronunciation(fmt(t)),
-          voice(who),
-          speed(who),
-          k === "Scene" ? 420 : k === "Narrator" ? 135 : gap,
-        ], profiles.get(who)),
-      });
+      if (prior) prior.row[3] = Math.min(6000, prior.row[3] + beatMs(note, delivery));
+      result.push({ i, row: readLine(k, t, note, profiles.get(who)) });
     });
     return result;
-  }, [script, cast, dict, only, heads, gap]);
+  }, [script, cast, dict, only, heads, gap, delivery]);
   const [paused, setPaused] = state(false),
     [stats, update] = state(null),
+    [clearing, setClearing] = state(false),
     [retry, again] = state(0);
   // Reorder only background work. Reading and export retain script order.
   const scopeStart = scope === "scene" ? start : 0;
@@ -222,13 +268,37 @@ function App({ voices }) {
     return selected.slice(pivot).concat(selected.slice(0, pivot));
   }, [cues, scopeStart, scopeEnd, anchor]);
   const chain = ref(Promise.resolve());
+  async function clearCache() {
+    if (busy || clearing || !window.confirm(
+      "Clear generated speech for ALL scripts on this computer? Playback will stop and caching will pause. Scripts, models, settings and exports are kept."
+    )) return;
+    stop();
+    setPaused(true);
+    setClearing(true);
+    tell("Clearing cached speech…");
+    try {
+      await chain.current;
+      const result = await api("clear-cache", {});
+      tell("Cleared " + result.removed + " audio files." +
+        (result.skipped ? " " + result.skipped + " locked files skipped." : "") +
+        (script.length ? " Resume caching to rebuild." : ""));
+    } catch (err) {
+      tell("Could not confirm cache clear. " + err.message);
+    } finally {
+      setClearing(false);
+    }
+  }
+  const clearButton = <button disabled={busy || clearing} onClick={clearCache}>
+    {clearing ? "Clearing…" : "Clear cache"}
+  </button>;
   effect(() => {
+    if (clearing || !script.length) return;
     let stale = false,
       timer;
     const poll = async (s) => {
       if (stale) return;
       update(s);
-      if (s.ready + s.failed >= s.total || s.paused) return;
+      if (s.ready + s.failed >= s.total || (s.paused && !s.running)) return;
       timer = setTimeout(async () => {
         try {
           const now = await api("progress", {});
@@ -252,7 +322,7 @@ function App({ voices }) {
               await api("precache", {
                 rows: queue.map((c) => c.row),
                 mode,
-                paused: paused || busy,
+                paused: paused || busy || switching,
               }),
             );
           } catch (e) {
@@ -260,13 +330,13 @@ function App({ voices }) {
           }
         });
       },
-      paused || busy ? 0 : 400,
+      paused || busy || switching ? 0 : 400,
     );
     return () => {
       stale = true;
       clearTimeout(timer);
     };
-  }, [queue, mode, paused, busy, retry]);
+  }, [queue, mode, paused, busy, retry, clearing, switching, gpu]);
   const complete =
     stats && !stats.error && stats.ready + stats.failed === stats.total;
   function stop() {
@@ -344,9 +414,11 @@ function App({ voices }) {
     assign({ ...cast, [k]: { ...cast[k], v: voice(k), s: speed(k), ...v } });
   }
   function audition(k, profile) {
-    const text = script.find(x => x[0] === k && x[1].length > 22)?.[1] ||
-      script.find(x => x[0] === k)?.[1] || "The room is quiet.";
-    listen(0, { row: direct([pronunciation(fmt(text)), voice(k), speed(k), 0], profile) });
+    const line = script.find(x => x[0] === k && x[1].length > 22) ||
+      script.find(x => x[0] === k) || [k, "The room is quiet."];
+    const row = readLine(k, line[1], line[2], profile);
+    row[3] = 0;
+    listen(0, { row });
   }
   async function render(scope) {
     let selected = cues
@@ -379,12 +451,27 @@ function App({ voices }) {
       if (token === job.current) work(false);
     }
   }
+  function saveReview(patch) {
+    const next = {...book, ...patch};
+    setBook(next);
+    try {
+      localStorage.setItem(review.key, JSON.stringify(next));
+      setSaveError(false);
+    } catch { setSaveError(true); }
+  }
   async function load(f) {
     stop();
     if (!f) return;
     try {
-      let s = await api("import", await f.arrayBuffer(), "xml");
+      const {rows:s, draft, marked} = await api("import?review=1", await f.arrayBuffer(), "xml");
+      const key = "tableread.review.v1." + draft;
+      setReview({key, marked});
+      try {
+        setBook(JSON.parse(localStorage.getItem(key) || "{}") || {});
+        setSaveError(false);
+      } catch { setBook({}); setSaveError(true); }
       setPaused(false);
+      analyze(false); selectTab(0);
       setScript(s);
       prioritize(0);
       name(f.name.replace(/\.fdx$/i, ""));
@@ -405,12 +492,26 @@ function App({ voices }) {
       tell(e.message);
     }
   }
+  function returnToReader(i) {
+    if (i != null) { prioritize(i); at(i); }
+    analyze(false);
+    window.scrollTo(0, 0);
+  }
   const header = (
+    <>
     <header>
       <strong>
         <i aria-hidden="true">▮▏▍</i>tableread
       </strong>
-      <small>Local audio · Kokoro CPU</small>
+      <label className="device">Device
+        <select aria-label="Device" value={device.device}
+          disabled={busy || clearing || switching} onChange={e => switchDevice(e.target.value)}>
+          <option value="cpu">CPU</option>
+          <option disabled={!device.gpuSupported} value="gpu">
+            {device.gpuSupported ? "GPU · DirectML" : "GPU · Windows only"}
+          </option>
+        </select>
+      </label>
       <input
         hidden
         type="file"
@@ -424,10 +525,17 @@ function App({ voices }) {
         </button>
       )}
     </header>
+    {(switching || device.deviceMessage || gpu) &&
+      <div className="device-status" role="status">
+        {switching ? (gpu ? "Switching to CPU…" : "Setting up DirectML and testing GPU speech…")
+          : gpu ? "GPU active · DirectML with CPU support · Cached audio is reused."
+          : "Using CPU. " + device.deviceMessage}
+      </div>}
+    </>
   );
   if (!script.length)
     return (
-      <main>
+      <main inert={clearing || switching ? "" : undefined}>
         {header}
         <section
           className="welcome"
@@ -454,6 +562,7 @@ function App({ voices }) {
               Open FDX
             </button>
             <button onClick={demo}>Try a sample scene</button>
+            {clearButton}
           </div>
           <small role="status">
             {msg === "Ready to read"
@@ -463,15 +572,27 @@ function App({ voices }) {
         </section>
       </main>
     );
+  if (analyzing) return (
+    <main inert={switching ? "" : undefined}>
+      {header}
+      <div className="row"><h1 className="grow">{title}</h1>
+        <button onClick={()=>returnToReader()}>← Back to reader</button>
+      </div>
+      <Analysis book={book} save={saveReview} saveError={saveError} marked={review.marked} script={script} cues={cues} api={api} jump={returnToReader}
+        only={only} heads={heads} tab={tab} selectTab={selectTab}/>
+    </main>
+  );
   return (
-    <main>
+    <main inert={clearing || switching ? "" : undefined}>
       {header}
       <div className="row">
         <h1 className="grow">{title}</h1>
         <small>
-          Scene {scene + 1} of {scenes.length}{" "}
-          {script[pos][2] ? " · Page " + script[pos][2] : ""}
+          Scene {scene + 1} of {scenes.length}
         </small>
+        <button className="report" disabled={busy} onClick={()=>{
+          if(playing) stop(); analyze(true); window.scrollTo(0,0);
+        }}>Script analysis ↗</button>
       </div>
       <div className="row">
         <select
@@ -490,7 +611,7 @@ function App({ voices }) {
       </div>
       <div className="layout">
         <section ref={pane} className="script">
-          {script.slice(start, end).map(([k, t], j) => (
+          {script.slice(start, end).map(([k, t, note], j) => (
             <button
               key={j}
               ref={pos === start + j ? active : null}
@@ -501,6 +622,7 @@ function App({ voices }) {
               onClick={() => { prioritize(start + j); listen(start + j); }}
             >
               {!["Scene", "Narrator"].includes(k) && <b>{k}</b>}
+              {note && <small style={{display:"block", fontStyle:"italic"}}>{note}</small>}
               {t}
             </button>
           ))}
@@ -509,6 +631,7 @@ function App({ voices }) {
           <div className="pre">
             <div className="row">
               <h3 className="grow">Audio cache</h3>
+              {clearButton}
               {!busy &&
                 (stats?.error || (complete && stats.failed > 0) ? (
                   <button
@@ -526,14 +649,16 @@ function App({ voices }) {
                 ) : null)}
             </div>
             <div className="cache-controls">
-              <label>Performance
+              {gpu ? <label>Performance
+                <select disabled aria-label="Performance"><option>GPU · 1</option></select>
+              </label> : <label>Performance
                 <select aria-label="Performance" value={mode} onChange={e => setMode(e.target.value)}>
                   <option value="auto">Auto</option>
                   <option value="eco">Eco · 1</option>
                   <option value="balanced">Balanced · 2</option>
                   <option value="performance">Performance · 4</option>
                 </select>
-              </label>
+              </label>}
               <label>Cache scope
                 <select aria-label="Cache scope" value={scope} onChange={e => {prioritize(pos); setScope(e.target.value);}}>
                   <option value="all">Entire script</option>
@@ -569,11 +694,29 @@ function App({ voices }) {
               <small>
                 {Math.floor(100 * stats.ready / stats.total)}%
                 {" · "}{stats.workers} worker{stats.workers === 1 ? "" : "s"}
-                {!complete && !paused && stats.tuning && " · Tuning"}
+                {!complete && !paused && stats.tuning && " · Tuning ≤" + stats.tune_left + "s"}
                 {!paused && stats.lpm > 0 && " · " + stats.lpm + " lines/min"}
                 {!complete && !paused && (
                   stats.eta ? " · ~" + (stats.eta < 60 ? stats.eta + "s" :
-                    Math.ceil(stats.eta / 60) + " min") + " left" : " · Estimating…"
+                    Math.ceil(stats.eta / 60) + " min") + " left" : ""
+                )}
+              </small>
+            )}
+            {stats?.problem && <small role="alert">{stats.problem}</small>}
+            {!busy && !complete && stats?.total > 0 && (!paused || stats.running > 0) && (
+              <small>
+                {paused ? "Finishing active work" :
+                  stats.waiting ? "Playback or preview has priority" :
+                  stats.running > stats.active ? "Finishing earlier work" :
+                  stats.active ? "Generating " + stats.active + (stats.active === 1 ? " clip" : " clips") :
+                  "Queued"}
+                {" · " + (stats.running ? stats.oldest + "s on longest job" : stats.elapsed + "s elapsed")}
+                {!stats.eta && !paused && " · ETA after first clip"}
+                {!paused && stats.idle >= 45 && (
+                  <span style={{display:"block", marginTop:6}}>
+                    No new clip for {stats.idle}s. Long lines can take minutes.
+                    Try Standard delivery and Current scene. If work never finishes, restart the local server.
+                  </span>
                 )}
               </small>
             )}
@@ -585,6 +728,18 @@ function App({ voices }) {
           </div>
           <fieldset disabled={busy}>
             <h3>Reading options</h3>
+            <label className="delivery">Delivery
+              <select aria-label="Delivery" value={delivery} onChange={e => {
+                stop(); link(""); prioritize(pos); setDelivery(e.target.value);
+              }}>
+                <option value="standard">Standard</option>
+                <option value="natural">Natural</option>
+                <option value="expressive">Expressive</option>
+              </select>
+            </label>
+            <small>{delivery === "standard" ? "Original pacing and character settings."
+              : delivery === "natural" ? "Punctuation, emphasis and timed beats."
+              : "Natural pacing plus acting cues such as (whispering) or (angrily)."}</small>
 
             <label>
               <input

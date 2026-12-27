@@ -59,7 +59,7 @@ class ReaderTests(unittest.TestCase):
                 status = q.replace([a, a, b], True)
                 self.assertEqual(len(q.pending), 2)
                 self.assertEqual(status["total"], 3)
-                (app.CACHE / (app.key(a) + ".wav")).touch()
+                (app.CACHE / (app.key(a) + ".wav")).write_bytes(bytes(48))
                 self.assertEqual(q.replace([a, a, b], True)["ready"], 2)
                 self.assertEqual(len(q.pending), 1)
 
@@ -172,3 +172,150 @@ class SchedulerTests(unittest.TestCase):
     def test_direction_validation(self):
         with self.assertRaises(HTTPException):
             app.key(["Hi", "af_heart", 1, 200, 90, 0])
+
+
+class DeliveryTests(unittest.TestCase):
+    def test_parenthetical_scope(self):
+        xml = b"""<FinalDraft><Content>
+        <Paragraph Type="Character"><Text>JUNE</Text></Paragraph>
+        <Paragraph Type="Parenthetical"><Text>(beat)</Text></Paragraph>
+        <Paragraph Type="Parenthetical"><Text>(softly)</Text></Paragraph>
+        <Paragraph Type="Dialogue"><Text>Hi.</Text></Paragraph>
+        <Paragraph Type="Dialogue"><Text>Okay.</Text></Paragraph>
+        <Paragraph Type="Parenthetical"><Text>(angrily)</Text></Paragraph>
+        <Paragraph Type="Character"><Text>LEO</Text></Paragraph>
+        <Paragraph Type="Dialogue"><Text>Hello.</Text></Paragraph>
+        </Content></FinalDraft>"""
+        rows = app.parse_fdx(xml)
+        self.assertEqual(rows[1:], [["June", "Hi.", "(beat) (softly)"],
+                                   ["June", "Okay.", None], ["Leo", "Hello.", None]])
+
+    def test_timing_and_cache(self):
+        app.voices = ["af_heart"]
+        r = ["Hello.", "af_heart", 1, 120, 0, 0]
+        self.assertNotEqual(app.key(r), app.key(r + [["flow", []]]))
+        self.assertNotEqual(app.key(r + [["flow", [0]]]), app.key(r + [["flow", []]]))
+        with patch.object(app, "model", create=True) as engine:
+            engine.has_timings = True
+            engine.create_timed.return_value = (app.np.zeros(20), 24000, [])
+            for size in [10, 410]:
+                app.perform("Hello.", "a" * size, None, 1, ["flow", []])
+                self.assertEqual(engine.create_timed.call_args.kwargs["continuous"], size >= 360)
+
+    def test_stress_alignment(self):
+        from types import SimpleNamespace
+        marks = [SimpleNamespace(phoneme=c, start=i, end=i+1)
+                 for i, c in enumerate("a b")]
+        raw = app.np.full(300, .3)
+        shaped = app.shape_words(raw, 100, marks, "a B", [1])
+        self.assertGreater(shaped[250], raw[250])
+        self.assertEqual(shaped[50], raw[50])
+        self.assertIs(app.shape_words(raw, 100, marks, "only", [0]), raw)
+
+
+class CacheRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        app.voices = ["af_heart"]
+        self.q = app.Precache()
+        self.rows = [[f"Line {n}", "af_heart", 1] for n in range(18)]
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        directory = Path(folder.name) / "cache"
+        directory.mkdir()
+        self.enterContext(patch.object(app, "CACHE", directory))
+
+    def test_clear_only_generated_audio(self):
+        stem = app.key(self.rows[0])
+        keep = [app.CACHE / "personal.wav", app.CACHE / "download.part",
+                app.CACHE.parent / (stem + ".wav"), app.CACHE / "voices.bin"]
+        for path in keep:
+            path.write_bytes(b"keep")
+        for ext in [".wav", ".part"]:
+            (app.CACHE / (stem + ext)).write_bytes(b"delete")
+        self.q.replace(self.rows, True)
+        self.q.best = 4
+        self.assertEqual(self.q.clear(), {"removed": 2, "skipped": 0})
+        self.assertFalse(self.q.pending)
+        self.assertIsNone(self.q.best)
+        self.assertTrue(all(p.read_bytes() == b"keep" for p in keep))
+
+    def test_clear_during_synthesis(self):
+        started, release = app.threading.Event(), app.threading.Event()
+        def slow(*args, **kwargs):
+            started.set()
+            release.wait(4)
+            return app.np.zeros(240), 24000
+        with patch.object(app, "model", create=True) as engine, patch.object(app, "styles", {}):
+            engine.create.side_effect = slow
+            self.q.replace([self.rows[0] + [200, -3, -1]], False, "eco")
+            self.assertTrue(started.wait(3))
+            self.q.clear()
+            release.set()
+            with self.q.cv:
+                self.assertTrue(self.q.cv.wait_for(lambda: not self.q.running, timeout=4))
+            self.assertFalse(list(app.CACHE.iterdir()))
+            self.q.replace(self.rows[:1], False)
+            with self.q.cv:
+                self.assertTrue(self.q.cv.wait_for(lambda: self.q.status["ready"] == 1, timeout=4))
+
+    def test_slow_trial_releases_queue(self):
+        release = app.threading.Event()
+        with patch.object(app, "AUTO", [1, 2, 4]), patch.object(app, "TUNE_SECONDS", .1), \
+                patch.object(app, "audiofile", side_effect=lambda row: release.wait(4)):
+            self.assertTrue(self.q.replace(self.rows, False)["tuning"])
+            with self.q.cv:
+                self.assertTrue(self.q.cv.wait_for(lambda: not self.q.trials, timeout=2))
+                status = self.q.snapshot()
+                self.assertEqual(status["workers"], 2)
+                self.assertGreater(status["active"], 0)
+                self.assertIsNone(status["eta"])
+                release.set()
+                self.assertTrue(self.q.cv.wait_for(lambda: self.q.status["ready"] == 18, timeout=4))
+
+    def test_empty_file_is_a_cache_miss(self):
+        (app.CACHE / (app.key(self.rows[0]) + ".wav")).touch()
+        self.assertEqual(self.q.replace(self.rows[:1], True)["ready"], 0)
+
+    def test_export_blocks_clear(self):
+        with app.export_lock, self.assertRaises(HTTPException) as error:
+            app.clear_cache()
+        self.assertEqual(error.exception.status_code, 409)
+
+
+class DurationTests(unittest.TestCase):
+    def test_cached_times_match_export_with_duplicates_and_pauses(self):
+        app.voices = ["af_heart"]
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            app, "CACHE", Path(folder)
+        ), patch.object(app, "OUT", Path(folder)):
+            row = ["Hello.", "af_heart", 1, 200]
+            rows = [row, row[:3] + [400]]
+            path = app.CACHE / (app.key(row) + ".wav")
+            self.assertEqual(app.durations({"rows": rows}), [None, None])
+            with app.wave.open(str(path), "wb") as clip:
+                clip.setparams((1, 2, 24000, 0, "NONE", ""))
+                clip.writeframes(bytes(60000))
+            measured = app.durations({"rows": rows})
+            self.assertEqual(measured, [1.25, 1.25])
+            output = app.export("wav", {"title":"Timing", "rows": rows})
+            with app.wave.open(str(app.OUT / output)) as clip:
+                self.assertAlmostEqual(clip.getnframes() / clip.getframerate(),
+                                       sum(measured) + .6)
+            path.write_bytes(path.read_bytes()[:64])
+            self.assertEqual(app.durations({"rows": rows}), [None, None])
+
+
+class ReviewMetadataTests(unittest.TestCase):
+    def test_page_boundary_and_draft_key(self):
+        source = b"""<FinalDraft><Content>
+        <Paragraph Type="Scene Heading"><Text>EXT. BUS STOP - DAY</Text></Paragraph>
+        <Paragraph Type="Action"><Text>Rain.</Text></Paragraph>
+        <Paragraph Type="Character" PageNumber="11"><Text>JO</Text></Paragraph>
+        <Paragraph Type="Dialogue"><Text>Hello.</Text></Paragraph>
+        </Content></FinalDraft>"""
+        result = app.parse_fdx(source, meta=True)
+        self.assertEqual(result["rows"], app.parse_fdx(source))
+        self.assertEqual(result["marked"], 2)
+        self.assertEqual(result["draft"], app.parse_fdx(source, meta=True)["draft"])
+        self.assertNotEqual(result["draft"], app.parse_fdx(source.replace(b"Rain",b"Sun"), meta=True)["draft"])
+        self.assertIsNone(app.parse_fdx(source.replace(b'PageNumber="11"',b''), meta=True)["marked"])

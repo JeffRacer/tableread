@@ -36,6 +36,13 @@
       border-bottom: 1px solid var(--line);
       justify-content: space-between;
     }
+    .device { display:flex; align-items:center; gap:8px; font-size:13px; }
+    .device select { font-size:13px; padding:6px; max-width:150px; }
+    .device-status { color:var(--mint); font-size:13px; padding:10px 0; overflow-wrap:anywhere; }
+    @media(max-width:520px) {
+      header { height:auto; padding:12px 0; }
+      .device { order:3; width:100%; }
+    }
     strong {
       font-size: 19px;
       letter-spacing: -0.6px;
@@ -191,6 +198,7 @@
       display: block;
       margin: 10px 0;
     }
+    .side .delivery select { width: 100%; margin-top: 5px; }
     .side summary {
       margin: 15px 0;
     }
@@ -319,6 +327,103 @@
     }
     strong i {
       font: 16px system-ui;
+    }
+    .report { background:#203a32;color:var(--mint);border-color:#416b58 }
+    .analysis { padding: 13px 0 48px; font-variant-numeric:tabular-nums; }
+    .analysis .metrics { display:grid; grid-template-columns:repeat(5,1fr); gap:1px; background:var(--line); border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+    .metrics div {padding:18px; background:#182229}
+    .metrics b {display:block; font:30px Georgia; margin-top:6px}
+    .metrics div:first-child {background:#213932; color:var(--mint)}
+    .analysis .source {color:#b2c0c7; font-size:13px; margin:12px 0 24px}
+    .analysis nav {display:flex; gap:6px; flex-wrap:wrap}
+    .analysis nav button {font-size:14px; padding:9px 14px}
+    .analysis section {margin-top:16px; background:#151e24; border:1px solid var(--line); border-radius:14px; padding:22px}
+    .analysis h2 {font:25px Georgia; margin:0 0 8px}
+    .analysis .legend i {display:inline-block; width:94px;height:8px;border-radius:5px;background:linear-gradient(90deg,#eaa469,#a09685,#9de7c4);margin:0 6px}
+    .analysis .tiles {display:flex; gap:4px; margin:14px 0; flex-wrap:wrap}
+    .tiles button {flex:1 0 35px; height:44px; border:none; border-radius:5px; color:#0f191d; padding:2px; font-weight:650; font-size:12px}
+    .tiles button:hover,.tiles button:focus-visible {outline:2px solid #fff;outline-offset:1px}
+    .analysis .hint {color:var(--mint);font-size:14px;margin-bottom:6px}
+    .analysis .list {margin-top:14px}
+    .analysis .list button,.analysis .hit {background:transparent; display:grid; width:100%; text-align:left; border:0; border-radius:0; border-top:1px solid var(--line); align-items:center; gap:12px; padding:16px 6px; overflow-wrap:anywhere}
+    .analysis .list button:hover,.analysis .hit:hover {background:#202d34}
+    .analysis .duration {grid-template-columns:34px 1.5fr 1fr 100px}
+    .analysis .character {grid-template-columns:1fr 1fr 55px 1.8fr 80px}
+    .analysis .duration b,.character span:last-child {text-align:right}
+    .analysis .over {color:#ffc181}
+    .analysis .track {background:#2b393f;height:8px;overflow:hidden;border-radius:4px}
+    .analysis .track i {display:block;height:100%;background:var(--mint)}
+    .analysis .tools {margin:15px 0}
+    .analysis mark {color:#15201e;background:#ade3c5;border-radius:3px}
+    .analysis details {border-top:1px solid var(--line); margin-top:14px}
+    .analysis summary {color:#edf0ee; font-size:16px; padding-top:14px;overflow-wrap:anywhere}
+    .analysis details[open] summary {padding-bottom:14px}
+    .analysis summary b,.analysis .hit small {color:var(--mint)}
+    .analysis .network {display:grid;grid-template-columns:1.2fr 1fr;gap:24px;align-items:center;margin-top:15px}
+    .network svg {width:100%;max-height:420px}
+    .partner {border-top:1px solid var(--line);padding:12px 0}
+    .partner .jump {font-size:13px;padding:7px;margin:6px 6px 0 0;background:#233b33;color:var(--mint)}
+    .partner .row button {overflow-wrap:anywhere}
+    @media(max-width:760px){
+      .analysis .metrics {grid-template-columns:1fr 1fr}
+      .metrics div:first-child {grid-column:1/-1}
+      .metrics div {padding:11px}
+      .metrics b {font-size:23px}
+      .analysis section {padding:14px}
+      .analysis .network {grid-template-columns:1fr}
+      .analysis .duration {grid-template-columns:26px 1fr 73px}
+      .analysis .duration .track {display:none}
+      .analysis .character {grid-template-columns:1fr 1fr 48px}
+      .character small {grid-column:1/3}
+      .analysis .character span:last-child {font-size:12px}
+      .analysis .tools input {min-width:0}
+      .analysis .list button {font-size:13px;gap:6px}
+    }
+    .review-status {font-size:13px;color:#b7c8cd;margin:18px 0 0}
+    .analysis .review {line-height:1.5;overflow-wrap:anywhere}
+    .review .subnav {display:flex;gap:8px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:16px;margin-bottom:20px}
+    .review .subnav button {font-size:13px;padding:7px 10px;background:transparent;color:#c4d3d9}
+    .review .subnav .selected,.review .linkscene {color:var(--mint);background:#233b33;border-color:#4b7865}
+    .review p {font-size:14px;max-width:82ch;color:#bdcbd1}
+    .review h4 {margin:22px 0 8px}
+    .review label {display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0}
+    .review label,.review .tools {margin:12px 0}
+    .review input,.review select,.review textarea {min-width:0;font-size:14px}
+    .review select {max-width:min(440px,100%);text-overflow:ellipsis}
+    .review .threshold b,.review .ministats span,.review .act b {color:var(--mint)}
+    .review .threshold input {width:min(45vw,190px)}
+    .review .quiet {padding:18px;background:#1d2931;border-radius:10px}
+    .review .twins {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:14px}
+    .review .tracker,.review .reviewline,.review .act {border-top:1px solid var(--line);padding:14px 0}
+    .review .reviewline,.review .ministats,.review .daystrip {display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+    .review .reviewline label {margin:0}
+    .review .reviewline button {text-align:left;font-size:14px}
+    .review .wide {flex-basis:100%}
+    .review .linkscene {margin:3px;font-size:13px;padding:7px 11px}
+    .review .reviewlist {max-height:55vh;overflow:auto}
+    .review .ministats span {padding:9px 14px;background:#213532;border-radius:8px}
+    .review .act {display:grid;grid-template-columns:145px 1fr 230px;gap:12px;align-items:center}
+    .review .curve {background:#10191e;border-radius:14px;margin:12px 0;overflow:auto}
+    .review .curve svg {display:block;min-width:540px;width:100%}
+    .curve text {fill:#b7c8cd;font:14px system-ui}
+    .curve circle {cursor:pointer}
+    .review textarea {margin-top:15px}
+    .review .scrollgrid {overflow:auto;max-height:62vh}
+    .review .presence {display:flex;gap:3px;align-items:center;width:max-content;margin:4px 0}
+    .review .presence b {width:140px;position:sticky;left:0;background:#151e24;min-height:36px;padding:6px;font-size:13px}
+    .presence button {padding:5px 2px;width:36px;font-size:12px;min-height:33px}
+    .presence .state1,.daystrip .sun {background:#f3bc83;color:#25201f}
+    .presence .state2 {background:var(--mint);color:#162820}
+    .review .daystrip {gap:5px;margin:16px 0}
+    .daystrip button {font-size:12px}
+    .daystrip .darktime {background:#35456e}
+    .review .reviewline .grow {flex-basis:260px}
+    @media(max-width:700px){
+      .review .twins,.review .act {grid-template-columns:minmax(0,1fr)}
+      .review .presence b {width:94px}
+      .analysis .review button {font-size:13px}
+      .review .tools select {max-width:100%}
+      .analysis nav button {font-size:13px;padding:8px}
     }
   </style>
   <div id="root"></div>

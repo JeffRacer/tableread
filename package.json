@@ -1,6 +1,6 @@
 {
   "name": "tableread",
-  "version": "0.3.0",
+  "version": "0.7.0",
   "private": true,
   "scripts": {"build": "esbuild player.jsx --bundle --minify --outfile=player.js"},
   "dependencies": {"react": "18.3.1", "react-dom": "18.3.1"},

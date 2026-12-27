@@ -1,6 +1,6 @@
 # tableread
 
-Listen to an English-language screenplay with a different voice for each character. **tableread** runs Kokoro on your CPU and plays the read in your browser. No dedicated GPU, account, or API key is required.
+Listen to an English-language screenplay with a different voice for each character. **tableread** runs Kokoro locally on CPU or an optional Windows GPU and plays the read in your browser. No dedicated GPU, account, or API key is required.
 
 ![The Last Stop sample open in tableread with scene navigation, audio cache and cast controls](docs/preview.png)
 *Sample screen with simulated cache progress. Actual speeds depend on your CPU and line length.*
@@ -13,6 +13,18 @@ Listen to an English-language screenplay with a different voice for each charact
 4. Open [127.0.0.1:8765](http://127.0.0.1:8765) if the browser doesn't open automatically. Choose **Try a sample scene** or open a Final Draft XML file (`.fdx`).
 5. To shut down, press **Ctrl+C** in the terminal. Closing the browser alone leaves the local server running.
 
+## CPU or GPU
+
+Every server launch starts on **CPU**. The Device menu at the top works before or after import. Changing devices stops playback. Existing clips stay available, and uncached lines use the selected device. Switching during an export is disabled.
+
+**GPU · DirectML** is experimental. It requires Windows x64, 64-bit Python 3.11–3.14 and a compatible DirectX 12 graphics adapter with current drivers. This can include integrated graphics. The app uses the default DirectML adapter.
+
+1. Select **GPU · DirectML**. On first use, confirm the optional download of [onnxruntime-directml](https://pypi.org/project/onnxruntime-directml/1.24.4/) and its dependencies from PyPI. The GPU runtime goes into a separate directory inside this installation’s `.venv`. The CPU runtime stays installed.
+2. Wait for **GPU active**. A local speech test checks for valid audio and verifies that DirectML executed model operations. Some operations may still run on CPU. Setup can take several minutes. If it fails, check the terminal for details. No screenplay is sent to the package server.
+3. Select **CPU** to switch back. If GPU inference crashes or times out, the app retries the line on CPU and reports the fallback.
+
+GPU mode uses one synthesis worker because [DirectML requires sequential calls per session](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html). CPU performance settings return when you switch back. GPU mode uses additional memory and can be slower on integrated graphics. To compare speeds, time the same scene with matching delivery and voices in two fresh data folders, one per device. Choose the device before import and exclude initial setup time. A second playback from the same cache measures disk access instead of synthesis.
+
 ## Listen and revise
 
 - Caching starts on import. Press **Play** while audio is being prepared or wait for the cache to finish to avoid pauses on slower CPUs.
@@ -21,6 +33,89 @@ Listen to an English-language screenplay with a different voice for each charact
 - Choose MP3 or WAV, then **Export scene** or **Export all**. Use the download link to save another copy.
 
 The included example, *Last Stop*, is an original two-scene script. The reader expects structured FDX elements. For PDF or plain text, export FDX from your screenwriting software first. Automated voices can misread names and stage directions.
+
+## Script analysis
+
+Open an FDX and select **Script analysis** beside the title. Playback pauses and audio caching continues. Select a scene or a dialogue match to return to that point in the reader. All analysis runs locally.
+
+![The analysis dashboard showing scene lengths and dialogue balance for Last Stop](docs/analysis.png)
+*Illustrative timing data from test clips.*
+
+- **Runtime** follows the active reading options and the full WAV export, including line and scene pauses. Missing clips use an estimate of 150 words per minute adjusted for voice speed. Look for ≈ and the measured clip count. Times update every five seconds while clips are missing. Choose Entire script to prepare all clips. Times are rounded individually to the nearest second and describe the table read, not the finished film.
+- **Scene duration** shows every scene, with a longest-first sort and an adjustable flag starting at three minutes. An up arrow marks a scene above the chosen target.
+- **Pacing heatmap** colors scenes by written word balance. Orange means mostly action, mint means mostly dialogue and gray means no counted words. Narrated text includes action, transitions and other prose. Headings and parenthetical directions are excluded.
+- **Dialogue** ranks speaking roles by share of written dialogue words. Each row shows line count, scene count and spoken duration excluding added pauses. A line is one FDX dialogue paragraph.
+- **Repeated phrases** scans three to eight words by default, plus exact longer lines. Lower the minimum to find short expressions. Search or filter by speaker, expand a phrase and select a highlighted occurrence. Counts are per distinct dialogue paragraph.
+- **Interactions** connects speakers who have dialogue in the same scene. Choose a character or a partner to change the center. Select a numbered link to open that shared scene. Silent appearances are excluded, and a shared scene does not necessarily imply direct conversation.
+
+Text counts always cover the full draft, including when listening in Dialogue only mode. The dashboard does not render extra clips or change your cache scope.
+
+## Writing review
+
+Choose **Script analysis** and open one of the three review sections. The checks run locally on the imported text without a second AI model. They suggest passages to examine. They cannot determine whether a creative choice is an error. Select a finding to return to that part of the script.
+
+![Speaking and action presence across a synthetic twelve-scene draft](docs/review.png)
+
+### Dialogue review
+
+| Tool | How to use it |
+| --- | --- |
+| Voice similarity | Compare written dialogue across pairs of speakers. The score combines word-frequency cosine similarity (75%) and five line-level patterns (25%). Scores are descriptive. Samples under 50 words per speaker are hidden until enabled. |
+| Long speeches | Combine uninterrupted dialogue from the same speaker and adjust the minimum word count. |
+| Filler words | Inspect highlighted occurrences, filter by speaker, lower the use threshold or add custom terms. |
+| Vocabulary | Review a speaker’s frequent content words and repeated two- and three-word phrases. |
+| Dialogue rhythm | Look for stretches of strictly alternating speakers with no intervening action. |
+| Exposition | Check longer lines with backstory phrases or numerical detail, multiple explanatory cues and extended multi-sentence speeches. |
+| Parentheticals | Adjust the threshold for the percentage of dialogue paragraphs containing attached directions. |
+| Name overuse | Look for punctuation-delimited names of other speakers, grouped by speaker and addressee. |
+
+### Story structure
+
+| Tool | How to use it |
+| --- | --- |
+| Presence | Compare speaking scenes, action mentions and gaps. Select a numbered cell to read the scene. |
+| Act breakdown | Mark the starts of acts after Act 1. Compare scene ranges, word counts and table read runtimes. |
+| Beat tracker | Tag one or more beats per scene and add notes. |
+| Tension curve | Give scenes ratings from 1 to 10. Only rated scenes contribute points. |
+| Scene purpose | Assign multiple categories or describe a custom purpose in the note. |
+| Short scenes | Find runs of three or more scenes shorter than the selected table read threshold. |
+| Visual balance | Check extended runs of action or dialogue within a scene by word count. |
+| Opening ten pages | Review opening statistics, first dialogue, longest speech and scene list. An explicit page 11 marker on an FDX paragraph (PageNumber or Page) takes precedence over estimated pagination. Otherwise a 55-line layout with approximate wrapping is used. Select the final paragraph of page 10 manually to match a printed draft. The boundary is paragraph-level. |
+
+### Continuity
+
+| Tool | How to use it |
+| --- | --- |
+| Character names | Compare speaker spellings for spacing, punctuation, adjacent transpositions and single-letter differences. |
+| Locations | Compare headings after removing interior/exterior and known time markers. Review both original headings. |
+| Time of day | Follow the heading time cues in scene order or filter to one time. |
+| Introductions | Find speakers without an earlier exact name mention in action. Nicknames, off-screen dialogue and action references can affect the results. |
+| Absences | Find extended gaps after a speaking role appears, including absences through the end of the draft. |
+| Props | Enter a prop name to track its mentions in action and dialogue. Add aliases separately. |
+| Setups & payoffs | Add a setup at a scene and optionally link its payoff. Review the unresolved count and links in reverse order. |
+| Story timeline | Enter fictional dates and times. Check decreasing dates, decreasing times on the same date and obvious time-of-day mismatches. Flashbacks can intentionally produce warnings. |
+
+### Saving your review
+
+The reader saves act starts, beats, notes, ratings, purpose tags, story dates and times, props, setup links and the opening cutoff in this browser’s local storage. Use the same browser profile and local address to resume. Drafts are identified by the imported scene, narration and dialogue content, including attached parentheticals. Renaming an unchanged file preserves its notes. Changed content starts a separate review to avoid attaching notes to the wrong scenes. The app leaves the FDX untouched. Clearing the audio cache keeps your notes. Clearing browser site data removes them.
+
+## Delivery modes
+
+Choose **Reading options → Delivery**. Try the sample and compare Leo’s first question in Natural and Expressive. The choice is saved in this browser. Changing modes stops playback, updates the cache queue and applies to voice previews and future WAV and MP3 exports.
+
+| Mode | What you hear |
+| --- | --- |
+| Standard | Original cue timing and character settings. Parentheticals stay silent. |
+| Natural (default) | Subtle variation in pace and level, shorter handoffs after interruptions, longer pauses for ellipses, and timed beats. |
+| Expressive | Natural delivery with stronger variation and keyword-based acting cues for the next dialogue paragraph. |
+
+In Natural and Expressive, question marks reach the voice engine, exclamations boost energy and mixed-case lines can give ALL CAPS words a slight volume lift when word timings align. Very long cues (360 or more phoneme characters) use overlapping synthesis windows. This can take longer on a CPU. Each dialogue paragraph keeps its own voice and remains independently cacheable.
+
+Use Final Draft **Parenthetical** elements before dialogue. The reader displays them silently. A beat or pause adds space after the preceding spoken line. In Expressive, *whispering* and *under her breath* soften the voice, *nervously* speeds up the line, *hesitating* slows it down, and *angrily* adds brightness and level. These are delivery adjustments. Kokoro cannot guarantee a specific emotion, a physical whisper, or a rising pitch on every question. Unsupported notes stay silent. Variation is repeatable for each line.
+
+### Upgrading from 0.3
+
+Stop the old server with Ctrl+C before launching this version from a fresh folder. The first launch downloads the [timing-enabled Kokoro CPU model](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.1) into the local data folder’s `v1.1` directory (about 114 MB). The existing voice bank, earlier model and exports are preserved. Standard can reuse matching legacy clips. Natural and Expressive prepare new audio where the settings differ. Cache storage can grow when you compare multiple modes.
 
 ## Character descriptions
 
@@ -42,7 +137,7 @@ Descriptions use keyword matching. The model does not interpret arbitrary acting
 
 ## Cache settings
 
-Open **Audio cache** after importing a script. Background workers share a single speech model. More workers can increase throughput, but can also increase CPU load and memory use.
+Open **Audio cache** after importing a script. On CPU, background workers share a single speech model. More workers can increase throughput, but can also increase CPU load and memory use.
 
 | Performance | Background workers | When to use it |
 | --- | --- | --- |
@@ -51,7 +146,7 @@ Open **Audio cache** after importing a script. Background workers share a single
 | Balanced | 2 | Try a moderate amount of parallel work |
 | Performance | 4 | Try higher throughput on a well-cooled laptop or desktop |
 
-Auto considers two workers on systems with at least four logical CPUs and four workers on systems with at least eight. It times groups of four new clips per setting, weights the result by text length, and remembers the fastest setting until the server stops. A short queue starts with one or two workers if no measurement is available. Results are approximate because different lines take different amounts of time. Eco still allows one job to use multiple CPU threads.
+Auto starts with two workers on systems with at least four logical CPUs. Tuning runs for at most 20 seconds. If the comparison takes longer, the queue continues at two workers (one on smaller systems). This limit applies to tuning only. An individual speech job can take longer. Auto considers two workers on systems with at least four logical CPUs and four workers on systems with at least eight. It times groups of four new clips per setting, weights the result by text length, and remembers the fastest setting until the server stops. A short queue starts with one or two workers if no measurement is available. Results are approximate because different lines take different amounts of time. Eco still allows one job to use multiple CPU threads.
 
 - **Entire script** starts at the selected scene or clicked line, continues to the end and wraps around to earlier uncached lines. Playback and export keep screenplay order.
 - **Current scene** limits background work to the scene in view. Playback can continue into the next scene. Full export still includes every selected line.
@@ -60,11 +155,20 @@ Auto considers two workers on systems with at least four logical CPUs and four w
 
 To compare performance on your own machine, use the same scene with a fresh data directory for each run. Previously generated audio is reused across modes and can make a second run appear much faster.
 
+## If caching looks stuck
+
+The status shows active jobs and how long the longest job has been running. An ETA appears after the first background clip completes. A long opening paragraph can take minutes on a CPU. If a line fails, check the error shown under the progress bar and retry after correcting the issue.
+
+1. Try **Balanced** to bypass tuning, **Current scene** for a smaller queue and **Standard** for the simplest speech processing.
+2. For a fresh start, choose **Clear cache** on the welcome screen or under **Audio cache**. Confirm to stop playback, pause background generation, reset Auto and remove generated speech and partial audio for **all scripts**. This keeps scripts, exports, models and settings. Cache clearing is disabled during export.
+3. Choose **Resume caching** to rebuild the selected scope. Work already running inside the speech engine may finish first. Its old output is discarded. Locked files are reported separately.
+4. If the local server stops responding, close its terminal and start the launcher again. Use one server and one player tab at a time.
+
 ## Local data and privacy
 
 After initial setup, speech runs locally. The app listens on the loopback interface. Keep it local. GitHub hosts the source code, and the Python server is required for synthesis.
 
-Models, cached speech and exports live under `%USERPROFILE%\.tableread` on Windows or `~/.tableread` on Linux. Set `TABLEREAD_HOME` before launch to choose another location outside the repository. Cached audio can contain private dialogue. To reclaim space, stop the server and remove the `cache` subfolder. Keep any exports you want to retain.
+Models, cached speech and exports live under `%USERPROFILE%\.tableread` on Windows or `~/.tableread` on Linux. Set `TABLEREAD_HOME` before launch to choose another location outside the repository. Cached audio can contain private dialogue. Use **Clear cache** to reclaim space. Keep any exports you want to retain.
 
 The browser remembers cache preferences, casting and pronunciation settings in local storage. Clear site data for the local address to forget these settings. Reopen your FDX after refreshing the page.
 
@@ -82,9 +186,9 @@ On Windows, use `py -3.12` for the first command and `.venv\Scripts\python.exe` 
 
 ## Development
 
-Run `python -m unittest discover -s tests -v` with the Python environment activated. The unit tests use stand-in audio and require no model download.
+Run `node --test tests/delivery.test.mjs tests/metrics.test.mjs tests/review.test.mjs` for delivery and review checks and `python -m unittest discover -s tests -v` with the Python environment activated. The unit tests use stand-in audio and require no model download.
 
-The browser bundle is checked in so users can skip Node.js. To change the interface, edit `player.jsx` or `index.html`. Rebuild after JSX changes with Node.js 22 and commit the updated `player.js`.
+The browser bundle is checked in so users can skip Node.js. To change the interface, edit `player.jsx`, `analysis.jsx`, `review.jsx`, `review.mjs`, `metrics.mjs`, `delivery.mjs` or `index.html`. Rebuild after JavaScript or JSX changes with Node.js 22 and commit the updated `player.js`.
 
 ```sh
 npm ci

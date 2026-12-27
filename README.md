@@ -1,6 +1,6 @@
 # tableread
 
-Listen to an English-language screenplay with a different voice for each character. **tableread** runs Kokoro locally on CPU or an optional Windows GPU and plays the read in your browser. No dedicated GPU, account, or API key is required.
+Listen to an English-language screenplay with a different voice for each character. **tableread** runs locally with Kokoro or optional Piper draft voices and plays the read in your browser. No dedicated GPU, account, or API key is required.
 
 ![The Last Stop sample open in tableread with scene navigation, audio cache and cast controls](docs/preview.png)
 *Sample screen with simulated cache progress. Actual speeds depend on your CPU and line length.*
@@ -12,6 +12,18 @@ Listen to an English-language screenplay with a different voice for each charact
 3. Double-click **Start tableread.bat**. The first launch installs dependencies in a virtual environment and downloads the voice bank and speech model. Keep the terminal open.
 4. Open [127.0.0.1:8765](http://127.0.0.1:8765) if the browser doesn't open automatically. Choose **Try a sample scene** or open a Final Draft XML file (`.fdx`).
 5. To shut down, press **Ctrl+C** in the terminal. Closing the browser alone leaves the local server running.
+
+## Fast draft for CPU laptops
+
+Choose **Voice engine → Fast draft · CPU** before opening a script. If GPU mode is active, select CPU first. The first switch asks permission to download a separate 79 MB English voice model and its configuration from Hugging Face. The app verifies both files using SHA-256, stores them in the local data folder under `fast`, and reuses them offline. No additional Python package is required. Normal startup still checks the Kokoro model and voice bank.
+
+- Roles automatically receive distinct numbered draft speakers. Try a voice from 1 to 904 in the Cast section, press Enter and preview it. Voice quality varies. These are different recordings and speaker identities from Kokoro.
+- Switch back to Kokoro for the original voice choices, word-level emphasis, and overlapping synthesis for long passages. The two engines have separate voice assignments and audio cache keys. Speed, character descriptions and pause preferences are shared. No cache clear is needed.
+- Fast draft uses the CPU. Auto starts with two workers on systems with four or more logical CPUs and one otherwise. Long text is divided into short phrases. The engine preserves speed, tone, gain and spacing controls. Some punctuation and acting cues will sound different.
+- The active engine is used for previews, playback, new exports and measured scene durations. An old job may still finish after switching. For a quick listen, choose **Current scene** and optionally **Dialogue only**. For a final read, choose Kokoro and let the selected scene finish caching.
+- The selected voice engine is remembered in this browser. New installations default to Kokoro. If a draft download fails, Kokoro stays available. ONNX Runtime telemetry is disabled before starting inference sessions.
+
+The optional model is [Piper LibriTTS-R medium](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/libritts_r/medium). Its [model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/libritts_r/medium/MODEL_CARD) credits the [LibriTTS-R dataset](https://www.openslr.org/141/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Model weights are downloaded separately. The app converts 22,050 Hz output to 24,000 Hz mono to match existing exports.
 
 ## CPU or GPU
 

@@ -113,7 +113,45 @@ function Direction({ role, value, speed, save, preview }) {
   );
 }
 
-function App({ voices, hardware }) {
+function DraftPicker({name, value, change}) {
+  const [num, setNum] = state(+value.slice(6));
+  function commit() {
+    const v = Math.min(904, Math.max(1, Math.round(+num || 1)));
+    setNum(v);
+    const id = "draft-" + String(v).padStart(3, "0");
+    if (id !== value) change(id);
+  }
+  return <label className="draftId">Voice
+    <input type="number" min="1" max="904" aria-label={name+" draft voice"} value={num}
+      onChange={e=>setNum(e.target.value)} onBlur={commit}
+      onKeyDown={e=>{if(e.key==="Enter") e.target.blur()}} />
+  </label>;
+}
+
+function App({ voices, hardware, draftInstalled }) {
+  const [fast, setFast] = state(!!(saved.fast && draftInstalled && hardware.device==="cpu"));
+  const [available, installed] = state(draftInstalled);
+  const [loadingDraft, loading] = state(false);
+  async function switchEngine(next) {
+    if (next===fast || busy || switching || clearing) return;
+    if (next && !available && !window.confirm(
+      "Download the 79 MB Piper LibriTTS-R model from Hugging Face for faster local CPU reads? Draft voices sound different. Your Kokoro cast and audio will be kept."
+    )) return;
+    stop();
+    link("");
+    if (!next) { setFast(false); tell("Kokoro cast restored"); return; }
+    loading(true);
+    setSwitching(true);
+    try {
+      await api("draft", {download:!available});
+      installed(true);
+      setFast(true);
+      tell("Fast draft ready");
+    } catch(e) {
+      installed(false);
+      window.alert(e.message);
+    } finally { loading(false); setSwitching(false); }
+  }
   const [device, setDevice] = state(hardware);
   const [switching, setSwitching] = state(false);
   const gpu = device.device === "gpu";
@@ -199,7 +237,9 @@ function App({ voices, hardware }) {
   const pool = [
     ...new Set([...preferred.filter((v) => voices.includes(v)), ...voices]),
   ];
-  const voice = (k) =>
+  const voice = (k) => fast
+      ? (cast[k]?.draft || "draft-"+String(roles.indexOf(k)%904+1).padStart(3,"0"))
+      :
       voices.includes(cast[k]?.v)
         ? cast[k].v
         : pool[roles.indexOf(k) % pool.length],
@@ -211,8 +251,8 @@ function App({ voices, hardware }) {
     start = scenes[scene],
     end = scenes[scene + 1] ?? script.length;
   effect(() => {
-    localStorage.setItem("tableread.v1", JSON.stringify({ cast, dict, mode, scope, delivery }));
-  }, [cast, dict, mode, scope, delivery]);
+    localStorage.setItem("tableread.v1", JSON.stringify({ cast, dict, mode, scope, delivery, fast }));
+  }, [cast, dict, mode, scope, delivery, fast]);
   effect(() => {
     const a = active.current,
       b = pane.current;
@@ -234,7 +274,9 @@ function App({ voices, hardware }) {
     const who = k === "Scene" ? "Narrator" : k;
     const row = direct([pronunciation(fmt(t)), voice(who), speed(who),
       k === "Scene" ? 420 : k === "Narrator" ? 135 : gap], profile);
-    return deliver(row, t, note, delivery, k !== "Scene" && k !== "Narrator");
+    const result = deliver(row, t, note, delivery, k !== "Scene" && k !== "Narrator");
+    // Draft uses rate, volume, tone and spacing without Kokoro timing metadata.
+    return fast ? result.slice(0, 6) : result;
   }
   const cues = memo(() => {
     const profiles = new Map(roles.map(k => [k, direction(cast[k]?.description)]));
@@ -253,7 +295,7 @@ function App({ voices, hardware }) {
       result.push({ i, row: readLine(k, t, note, profiles.get(who)) });
     });
     return result;
-  }, [script, cast, dict, only, heads, gap, delivery]);
+  }, [script, cast, dict, only, heads, gap, delivery, fast]);
   const [paused, setPaused] = state(false),
     [stats, update] = state(null),
     [clearing, setClearing] = state(false),
@@ -411,7 +453,7 @@ function App({ voices, hardware }) {
   function change(k, v) {
     stop();
     link("");
-    assign({ ...cast, [k]: { ...cast[k], v: voice(k), s: speed(k), ...v } });
+    assign({ ...cast, [k]: { ...cast[k], [fast?"draft":"v"]: voice(k), s: speed(k), ...v } });
   }
   function audition(k, profile) {
     const line = script.find(x => x[0] === k && x[1].length > 22) ||
@@ -503,9 +545,16 @@ function App({ voices, hardware }) {
       <strong>
         <i aria-hidden="true">▮▏▍</i>tableread
       </strong>
+      <label className="device">Voice engine
+        <select aria-label="Voice engine" value={fast?"draft":"kokoro"}
+          onChange={e=>switchEngine(e.target.value==="draft")} disabled={gpu || switching || busy || clearing}>
+          <option value="kokoro">Kokoro</option>
+          <option value="draft">Fast draft · CPU</option>
+        </select>
+      </label>
       <label className="device">Device
         <select aria-label="Device" value={device.device}
-          disabled={busy || clearing || switching} onChange={e => switchDevice(e.target.value)}>
+          disabled={fast || busy || clearing || switching} onChange={e => switchDevice(e.target.value)}>
           <option value="cpu">CPU</option>
           <option disabled={!device.gpuSupported} value="gpu">
             {device.gpuSupported ? "GPU · DirectML" : "GPU · Windows only"}
@@ -525,7 +574,11 @@ function App({ voices, hardware }) {
         </button>
       )}
     </header>
-    {(switching || device.deviceMessage || gpu) &&
+    {(fast || loadingDraft) && <div role="status" className="device-status">
+      {loadingDraft ? "Preparing Fast draft… First use downloads 79 MB." :
+        "Fast draft · Piper CPU · Separate voices 1–904. Switch to Kokoro for your original cast and word emphasis."}
+    </div>}
+    {!loadingDraft && (switching || device.deviceMessage || gpu) &&
       <div className="device-status" role="status">
         {switching ? (gpu ? "Switching to CPU…" : "Setting up DirectML and testing GPU speech…")
           : gpu ? "GPU active · DirectML with CPU support · Cached audio is reused."
@@ -797,7 +850,8 @@ function App({ voices, hardware }) {
             {roles.map((k) => (
               <div key={k} className="role">
                 <span>{k}</span>
-                <select
+                {fast ? <DraftPicker name={k} key={voice(k)} value={voice(k)}
+                  change={draft=>change(k,{draft})}/> : <select
                   aria-label={k + " voice"}
                   value={voice(k)}
                   onChange={(e) => change(k, { v: e.target.value })}
@@ -807,7 +861,7 @@ function App({ voices, hardware }) {
                       {labels(v)}
                     </option>
                   ))}
-                </select>
+                </select>}
                 <select
                   aria-label={k + " speed"}
                   value={speed(k)}

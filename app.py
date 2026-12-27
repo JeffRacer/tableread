@@ -9,7 +9,10 @@ import uvicorn, imageio_ffmpeg
 from kokoro_onnx import Kokoro
 import onnxruntime as ort
 from accelerator import Accelerator
+from fast_voice import Draft, NAMES as DRAFT_NAMES
 
+# Apply before initializing any inference session, including the GPU worker.
+ort.disable_telemetry_events()
 accelerator = Accelerator()
 
 ROOT = Path(__file__).resolve().parent
@@ -19,6 +22,7 @@ DATA = (
     .resolve()
 )
 DATA.mkdir(parents=True, exist_ok=True)
+draft = Draft(DATA)
 CACHE = DATA / "cache"
 OUT = DATA / "exports"
 for folder in (CACHE, OUT):
@@ -100,7 +104,16 @@ def js():
 
 @app.get("/init")
 def init():
-    return dict(voices=voices, hardware=accelerator.info())
+    return dict(voices=voices, hardware=accelerator.info(), draftInstalled=draft.installed())
+
+
+@app.post("/draft")
+def setup_draft(body: dict):
+    try:
+        draft.prepare(body.get("download") is True)
+        return {"ready": True}
+    except Exception as exc:
+        raise HTTPException(503, "Fast draft unavailable. " + str(exc)[:180])
 
 
 @app.get("/device")
@@ -237,7 +250,7 @@ def color_controls(row):
 
 def key(row):
     text, voice, speed = row[:3]
-    if voice not in voices or not 0.65 <= speed <= 1.5 or len(text) > 4000:
+    if (voice not in voices and voice not in DRAFT_NAMES) or not 0.65 <= speed <= 1.5 or len(text) > 4000:
         raise HTTPException(400, "Invalid voice, speed or line length.")
     db, tone = color_controls(row)
     identity = row[:3] + (["color1", db, tone] if db or tone else [])
@@ -312,6 +325,8 @@ def audiofile(row):
             path = audiofile(base)
             with cache_io, wave.open(str(path), "rb") as source:
                 pcm = color_pcm(source.readframes(source.getnframes()), db, tone)
+        elif voice.startswith("draft-") and re.search(r"\w", text):
+            pcm = draft.render(row, phoneme_lock)
         elif re.search(r"\w", text):
             # eSpeak uses shared native state. Protect phonemization and
             # voice bank reads, then release before calling ONNX Runtime.
@@ -364,10 +379,15 @@ class Precache:
         self.threads = []
         self.best = None
         self.jobs = {}
+        self.fast = False
+        self.fast_running = 0
         self.trials = []
 
     def replace(self, rows, paused, mode="auto"):
-        if accelerator.worker:
+        fast = bool(rows and rows[0][1] in DRAFT_NAMES)
+        if fast and mode == "auto":
+            mode = "balanced" if CPU >= 4 else "eco"
+        elif not fast and accelerator.worker:
             mode = "eco"
         if mode not in (*LIMITS, "auto"):
             raise HTTPException(400, "Invalid cache mode")
@@ -379,6 +399,7 @@ class Precache:
             items[code][1] += 1
         with self.cv:
             self.version += 1
+            self.fast = fast
             self.pending = {
                 k: v for k, v in items.items() if not cached(CACHE / (k + ".wav"))
             }
@@ -401,7 +422,8 @@ class Precache:
             self.limit = (self.trials[0] if self.trials else
                           LIMITS.get(mode, self.best or min(2, AUTO[-1])))
             self.reset_trial()
-            while len(self.threads) < 4 and self.pending and not paused:
+            # Let draft jobs start even while old Kokoro calls finish.
+            while len(self.threads) < (8 if fast else 4) and self.pending and not paused:
                 t = threading.Thread(target=self.run, daemon=True)
                 self.threads.append(t)
                 t.start()
@@ -458,8 +480,9 @@ class Precache:
                     eta=max(1, round(remaining / rate)) if rate and remaining else None)
 
     def runnable(self):
-        return (self.pending and not self.status["paused"] and not self.waiters
-                and self.running < self.limit and (not self.trials or self.dispatched < 4))
+        in_use = self.fast_running if self.fast else self.running - self.fast_running
+        return (self.pending and not self.status["paused"] and (self.fast or not self.waiters)
+                and in_use < self.limit and (not self.trials or self.dispatched < 4))
 
     def run(self):
         while True:
@@ -474,6 +497,8 @@ class Precache:
                 self.jobs[threading.get_ident()] = time.monotonic()
                 version = self.version
                 row, count = self.pending.pop(next(iter(self.pending)))
+                fast = self.fast
+                self.fast_running += int(fast)
                 self.running += 1
                 self.active += 1
                 if self.trial_start is None:
@@ -490,6 +515,7 @@ class Precache:
                 field = "failed"
             with self.cv:
                 del self.jobs[threading.get_ident()]
+                self.fast_running -= int(fast)
                 self.running -= 1
                 self.check_budget()
                 if version == self.version:

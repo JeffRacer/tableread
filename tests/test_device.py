@@ -34,6 +34,7 @@ class DeviceTests(unittest.TestCase):
         with patch.object(accelerator, "supported", return_value=True), \
              patch.object(accelerator, "installed", return_value=False), \
              patch.object(accelerator, "install") as install, \
+             patch.object(accelerator, "ensure_model"), \
              patch.object(accelerator.subprocess, "Popen", return_value=proc):
             self.assertEqual(self.engine.select("gpu", True)["device"], "gpu")
             install.assert_called_once()
@@ -71,3 +72,57 @@ class DeviceTests(unittest.TestCase):
     def test_selector_rejects_unknown_device(self):
         with self.assertRaises(HTTPException):
             app.select_device({"device": "unknown"})
+
+    def test_cuda_and_switch_to_directml(self):
+        workers = [MagicMock(), MagicMock()]
+        for proc in workers:
+            proc.stdout = io.BytesIO(b"TR:stage loading runtime\nTR:ready\n")
+        with patch.object(accelerator, "supported", return_value=True), \
+             patch.object(accelerator, "installed", return_value=True), \
+             patch.object(accelerator, "ensure_model"), \
+             patch.object(accelerator.subprocess, "Popen", side_effect=workers):
+            self.assertEqual(self.engine.select("cuda", True)["device"], "cuda")
+            self.assertEqual(self.engine.select("gpu", True)["device"], "gpu")
+            workers[0].wait.assert_called_once()
+            self.engine.select("cpu")
+
+    def test_cuda_session(self):
+        ort = MagicMock()
+        provider = "CUDAExecutionProvider"
+        ort.get_available_providers.return_value = [provider]
+        ort.InferenceSession.return_value.get_providers.return_value = [provider]
+        create_session(ort, "model", "profile", "cuda")
+        self.assertEqual(ort.InferenceSession.call_args.kwargs["providers"][0], provider)
+        self.assertNotEqual(accelerator.runtime("cuda"), accelerator.runtime("gpu"))
+
+    def test_exit_and_error(self):
+        proc = MagicMock()
+        proc.wait.return_value = -1073741819
+        proc.stdout = io.BytesIO(b"TR:stage loading model\n")
+        with self.assertRaisesRegex(RuntimeError, "loading model .*0xC0000005"):
+            self.engine.receive(proc, 1)
+        proc.stdout = io.BytesIO(b"TR:stage loading runtime\nTR:error ImportError missing DLL\n")
+        with self.assertRaisesRegex(RuntimeError, "loading runtime .*missing DLL"):
+            self.engine.receive(proc, 1)
+
+    def test_timeout(self):
+        proc = MagicMock()
+        proc.stdout = io.BytesIO()
+        with patch.object(accelerator.threading, "Timer") as timer:
+            timer.side_effect = lambda seconds, fn: MagicMock(start=fn)
+            with self.assertRaisesRegex(RuntimeError, "Timed out after 300s"):
+                self.engine.receive(proc, 300)
+            proc.kill.assert_called_once()
+
+    def test_verified_download_and_reuse(self):
+        with accelerator.tempfile.TemporaryDirectory() as folder, \
+             patch.object(accelerator.urllib.request, "urlopen") as fetch, \
+             patch.object(accelerator, "DIGEST", accelerator.hashlib.sha256(b"ok").hexdigest()):
+            path = accelerator.Path(folder) / "model"
+            fetch.side_effect = [io.BytesIO(b"bad"), io.BytesIO(b"ok")]
+            with self.assertRaises(ValueError):
+                accelerator.ensure_model(path)
+            self.assertFalse(path.exists())
+            accelerator.ensure_model(path)
+            accelerator.ensure_model(path)
+            self.assertEqual(fetch.call_count, 2)

@@ -154,14 +154,15 @@ function App({ voices, hardware, draftInstalled }) {
   }
   const [device, setDevice] = state(hardware);
   const [switching, setSwitching] = state(false);
-  const gpu = device.device === "gpu";
+  const gpu = device.device !== "cpu";
+  const backend = id => id === "cuda" ? "NVIDIA CUDA" : "DirectML";
   effect(() => {
     if (!gpu || switching) return;
     let live = true;
     const timer = setInterval(async () => {
       try {
         const info = await api("device");
-        if (live && info.device !== "gpu") setDevice(info);
+        if (live && info.device === "cpu") setDevice(info);
       } catch { /* The cache panel also reports server outages. */ }
     }, 2500);
     return () => { live = false; clearInterval(timer); };
@@ -169,16 +170,18 @@ function App({ voices, hardware, draftInstalled }) {
 
   async function switchDevice(next) {
     if (switching || busy || clearing) return;
-    const install = next === "gpu" && !device.gpuInstalled;
+    const install = next === "cuda" ? !device.cudaInstalled : next === "gpu" && !device.gpuInstalled;
     if (install && !window.confirm(
-      "Download the optional Windows DirectML runtime from PyPI into tableread’s .venv folder and test your GPU? Setup may take several minutes. Your script stays local."
+      "Download missing " + backend(next) + " packages from PyPI and the full-precision Kokoro model (326 MB) from GitHub? " +
+      (next === "cuda" ? "NVIDIA libraries can take several GB. " : "") +
+      "Setup may take several minutes. Your script stays local."
     )) return;
     stop();
-    setSwitching(true);
+    setSwitching(next);
     try {
       const info = await api("device", { device: next, install });
       setDevice(info);
-      tell(info.device === "gpu" ? "GPU ready for new audio" : "Using CPU");
+      tell(info.device !== "cpu" ? "GPU ready for new audio" : "Using CPU");
     } catch (err) {
       try { setDevice(await api("device")); }
       catch { tell("Unable to reach the local server."); return; }
@@ -364,7 +367,7 @@ function App({ voices, hardware, draftInstalled }) {
               await api("precache", {
                 rows: queue.map((c) => c.row),
                 mode,
-                paused: paused || busy || switching,
+                paused: paused || busy || Boolean(switching),
               }),
             );
           } catch (e) {
@@ -556,6 +559,7 @@ function App({ voices, hardware, draftInstalled }) {
         <select aria-label="Device" value={device.device}
           disabled={fast || busy || clearing || switching} onChange={e => switchDevice(e.target.value)}>
           <option value="cpu">CPU</option>
+          <option disabled={!device.gpuSupported} value="cuda">NVIDIA CUDA</option>
           <option disabled={!device.gpuSupported} value="gpu">
             {device.gpuSupported ? "GPU · DirectML" : "GPU · Windows only"}
           </option>
@@ -580,8 +584,8 @@ function App({ voices, hardware, draftInstalled }) {
     </div>}
     {!loadingDraft && (switching || device.deviceMessage || gpu) &&
       <div className="device-status" role="status">
-        {switching ? (gpu ? "Switching to CPU…" : "Setting up DirectML and testing GPU speech…")
-          : gpu ? "GPU active · DirectML with CPU support · Cached audio is reused."
+        {switching ? (switching === "cpu" ? "Switching to CPU…" : "Setting up " + backend(switching) + " and testing speech. See terminal for progress…")
+          : gpu ? "GPU active · " + backend(device.device) + " with CPU support · Cached audio is reused."
           : "Using CPU. " + device.deviceMessage}
       </div>}
     </>

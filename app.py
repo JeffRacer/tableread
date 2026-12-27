@@ -13,7 +13,6 @@ from fast_voice import Draft, NAMES as DRAFT_NAMES
 
 # Apply before initializing any inference session, including the GPU worker.
 ort.disable_telemetry_events()
-accelerator = Accelerator()
 
 ROOT = Path(__file__).resolve().parent
 DATA = (
@@ -22,6 +21,7 @@ DATA = (
     .resolve()
 )
 DATA.mkdir(parents=True, exist_ok=True)
+accelerator = Accelerator(DATA)
 draft = Draft(DATA)
 CACHE = DATA / "cache"
 OUT = DATA / "exports"
@@ -123,7 +123,7 @@ def device_status():
 
 @app.post("/device")
 def select_device(body: dict):
-    if body.get("device") not in ("cpu", "gpu"):
+    if body.get("device") not in ("cpu", "gpu", "cuda"):
         raise HTTPException(400, "Select CPU or GPU.")
     return accelerator.select(body["device"], body.get("install") is True)
 
@@ -675,7 +675,7 @@ def download(name: str):
 
 
 if __name__ == "__main__":
-    print("tableread - Local files:", DATA)
+    print("tableread 0.8.3 - Local files:", DATA)
     setup()
     with socket.socket() as s:
         try:

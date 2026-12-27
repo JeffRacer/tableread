@@ -29,11 +29,14 @@ The optional model is [Piper LibriTTS-R medium](https://huggingface.co/rhasspy/p
 
 Every server launch starts on **CPU**. The Device menu at the top works before or after import. Changing devices stops playback. Existing clips stay available, and uncached lines use the selected device. Switching during an export is disabled.
 
-**GPU · DirectML** is experimental. It requires Windows x64, 64-bit Python 3.11–3.14 and a compatible DirectX 12 graphics adapter with current drivers. This can include integrated graphics. The app uses the default DirectML adapter.
+Both GPU options are experimental and require Windows x64 with 64-bit Python 3.11–3.14. Choose **Kokoro** before selecting a device.
 
-1. Select **GPU · DirectML**. On first use, confirm the optional download of [onnxruntime-directml](https://pypi.org/project/onnxruntime-directml/1.24.4/) and its dependencies from PyPI. The GPU runtime goes into a separate directory inside this installation’s `.venv`. The CPU runtime stays installed.
-2. Wait for **GPU active**. A local speech test checks for valid audio and verifies that DirectML executed model operations. Some operations may still run on CPU. Setup can take several minutes. If it fails, check the terminal for details. No screenplay is sent to the package server.
-3. Select **CPU** to switch back. If GPU inference crashes or times out, the app retries the line on CPU and reports the fallback.
+- **NVIDIA CUDA** uses [ONNX Runtime GPU](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html) with CUDA 12 and cuDNN 9. Use a compatible NVIDIA GPU and driver. Allow several GB for downloads and installation. Extract to a short path such as `C:\tableread` to avoid Windows path length issues.
+- **GPU · DirectML** uses the default DirectX 12 adapter, which may be integrated graphics.
+
+1. Confirm the optional download. Each runtime installs separately under `.venv` from PyPI. Both share a SHA-256 verified [full-precision Kokoro model](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.1) (326 MB) in the local data folder. CPU keeps its smaller INT8 model.
+2. Watch the terminal for progress. After downloads, the worker has five minutes to start, synthesize test speech and confirm GPU execution. **GPU active** means at least one operation ran on the selected provider. Some work may still run on CPU.
+3. Select **CPU** to switch back. On failure, the app returns to CPU. If startup fails, record the stage and error or exit code, along with any preceding terminal errors. A timeout alone cannot identify a driver issue. If synthesis fails, the line is retried on CPU.
 
 GPU mode uses one synthesis worker because [DirectML requires sequential calls per session](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html). CPU performance settings return when you switch back. GPU mode uses additional memory and can be slower on integrated graphics. To compare speeds, time the same scene with matching delivery and voices in two fresh data folders, one per device. Choose the device before import and exclude initial setup time. A second playback from the same cache measures disk access instead of synthesis.
 
@@ -212,3 +215,9 @@ GitHub Actions runs Python tests on Windows and Linux and checks that the browse
 ## Credits
 
 Speech uses [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) via [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx). The app verifies the downloaded assets against SHA-256 checksums. MP3 export uses FFmpeg through imageio-ffmpeg. The bundled interface includes [React](React-LICENSE.txt). Third-party software and model files retain their respective licenses.
+
+### Windows CUDA troubleshooting
+
+Version 0.8.3 adds the local NVIDIA DLL directories to the GPU worker's PATH and explicitly loads the cuDNN tensor engine when present. The system PATH is unchanged. To upgrade from 0.8.2, stop the server and copy the contents of the new tableread folder over the old one. Preserve the existing .venv folder.
+
+If CUDA fails and the terminal reports **No local cudnn_engines_tensor_ir64_9.dll found**, close the app and run **Repair cuDNN.bat**. This optional repair downloads the matching cuDNN wheel if the installed package lists the missing file. It restores only that DLL. If the file was found but failed to load, keep the Windows error number for diagnosis. Replacing an existing file is outside the scope of this repair.
